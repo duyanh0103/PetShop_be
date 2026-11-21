@@ -101,7 +101,6 @@ async function seedCatalog() {
           sku: productData.sku,
           price: productData.price,
           quantity: productData.quantity,
-          categoryId: category.id,
           categories: { create: [{ categoryId: category.id }] },
         },
       });

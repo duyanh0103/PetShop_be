@@ -53,14 +53,6 @@ const listProductSchema = z.object({
   sortDir: z.enum(["asc", "desc"]).optional().default("desc"),
 });
 
-const nextSkuSchema = z.object({
-  prefix: z
-    .string()
-    .trim()
-    .transform((value) => value.toUpperCase())
-    .pipe(z.string().regex(/^[A-Z0-9]{1,10}$/, "Tiền tố SKU chỉ gồm 1–10 chữ hoặc số")),
-});
-
 function validate(schema, source) {
   return (req, res, next) => {
     const result = schema.safeParse(req[source]);
@@ -91,5 +83,4 @@ module.exports = {
   validateUpdateProduct: validate(updateProductSchema, "body"),
   validateUpdateStatus: validate(updateStatusSchema, "body"),
   validateListProduct: validate(listProductSchema, "query"),
-  validateNextSku: validate(nextSkuSchema, "query"),
 };

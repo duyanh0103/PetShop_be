@@ -1,10 +1,9 @@
 const prisma = require("../../configs/prisma");
 
-const categorySelect = { select: { id: true, name: true, slug: true } };
 const productInclude = {
-  category: categorySelect,
   categories: {
     where: { category: { isActive: true } },
+    orderBy: { category: { sortOrder: "asc" } },
     select: { category: { select: { id: true, name: true, slug: true, type: true } } },
   },
 };

@@ -61,8 +61,6 @@ model Category {
   sortOrder    Int               @default(0)
   createdAt    DateTime          @default(now())
   updatedAt    DateTime          @updatedAt
-  // Legacy: Product.categoryId is the primary category (first of categoryIds).
-  products     Product[]
   productLinks ProductCategory[]
 
   @@index([isActive])
@@ -88,10 +86,8 @@ model Product {
   imageUrl    String?
   description String?
   isActive    Boolean           @default(true)
-  categoryId  String
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
-  category    Category          @relation(fields: [categoryId], references: [id])
   categories  ProductCategory[]
   orderItems  OrderItem[]
 

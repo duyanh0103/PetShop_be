@@ -1,9 +1,9 @@
 const prisma = require("../../configs/prisma");
 
-// Primary category (legacy column) plus every linked category/brand.
+// Every linked category/brand, ordered like the storefront menu so the primary one is stable.
 const categoryInclude = {
-  category: { select: { id: true, name: true, slug: true } },
   categories: {
+    orderBy: { category: { sortOrder: "asc" } },
     select: { category: { select: { id: true, name: true, slug: true, type: true } } },
   },
 };
@@ -59,20 +59,10 @@ class ProductRepository {
     return prisma.product.findFirst({ where: { sku: { equals: sku, mode: "insensitive" } } });
   }
 
-  async findSkusWithPrefix(prefix) {
-    const rows = await prisma.product.findMany({
-      where: { sku: { startsWith: `${prefix}-`, mode: "insensitive" } },
-      select: { sku: true },
-    });
-    return rows.map((row) => row.sku);
-  }
-
-  // categoryIds[0] is stored as the primary category so the legacy column stays valid.
   async create({ categoryIds, ...data }) {
     return prisma.product.create({
       data: {
         ...data,
-        categoryId: categoryIds[0],
         categories: { create: categoryIds.map((categoryId) => ({ categoryId })) },
       },
       include: categoryInclude,
@@ -85,7 +75,6 @@ class ProductRepository {
       data: categoryIds
         ? {
             ...data,
-            categoryId: categoryIds[0],
             categories: {
               deleteMany: {},
               create: categoryIds.map((categoryId) => ({ categoryId })),

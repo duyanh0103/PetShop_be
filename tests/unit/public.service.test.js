@@ -14,8 +14,10 @@ const PRODUCT_ROW = {
   imageUrl: null,
   description: null,
   isActive: true,
-  categoryId: "cat-1",
-  category: { id: "cat-1", name: "Thức ăn cho chó", slug: "thuc-an-cho-cho" },
+  categories: [
+    { category: { id: "brand-1", name: "Royal Canin", slug: "royal-canin", type: "BRAND" } },
+    { category: { id: "cat-1", name: "Thức ăn cho chó", slug: "thuc-an-cho-cho", type: "CATEGORY" } },
+  ],
   createdAt: new Date(),
   updatedAt: new Date(),
 };
@@ -66,6 +68,7 @@ test("public product response hides admin-only fields and exposes inStock", asyn
   assert.equal(product.price, 350000);
   assert.equal(product.inStock, false);
   assert.equal(product.isActive, undefined);
+  assert.deepEqual(product.category, { id: "cat-1", name: "Thức ăn cho chó", slug: "thuc-an-cho-cho" });
   assert.equal(product.createdAt, undefined);
 });
 

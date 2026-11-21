@@ -47,7 +47,10 @@ test("create returns the product with price coerced to a Number", async (t) => {
     ...data,
     // Mimics Prisma's Decimal, which stringifies rather than being a plain number.
     price: { toString: () => String(data.price) },
-    category: { id: "cat-1", name: "Toys", slug: "toys" },
+    categories: [
+      { category: { id: "brand-1", name: "Kong", slug: "kong", type: "BRAND" } },
+      { category: { id: "cat-1", name: "Toys", slug: "toys", type: "CATEGORY" } },
+    ],
     createdAt: new Date(),
     updatedAt: new Date(),
   }));
@@ -62,7 +65,22 @@ test("create returns the product with price coerced to a Number", async (t) => {
 
   assert.equal(result.price, 19.99);
   assert.equal(typeof result.price, "number");
+  // The primary category is the first real category, never a brand.
   assert.equal(result.category.slug, "toys");
+  assert.deepEqual(result.categoryIds, ["brand-1", "cat-1"]);
+  assert.equal("categoryId" in result, false);
+});
+
+test("update throws BadRequestError when a new category does not exist", async (t) => {
+  t.mock.method(productRepository, "findById", async () => ({ id: "prod-1", sku: "TOY-001" }));
+  t.mock.method(categoryRepository, "findManyByIds", async () => [{ id: "cat-1" }]);
+  const updateMock = t.mock.method(productRepository, "update", async () => ({}));
+
+  await assert.rejects(
+    () => productService.update("prod-1", { categoryIds: ["cat-1", "missing"] }),
+    BadRequestError
+  );
+  assert.equal(updateMock.mock.calls.length, 0);
 });
 
 test("update throws NotFoundError when the product does not exist", async (t) => {
@@ -78,7 +96,6 @@ test("update throws ConflictError when the new SKU belongs to another product", 
   t.mock.method(productRepository, "findById", async () => ({
     id: "prod-1",
     sku: "OLD-SKU",
-    categoryId: "cat-1",
   }));
   t.mock.method(productRepository, "findBySku", async () => ({ id: "other-product" }));
 
@@ -119,7 +136,7 @@ test("setActiveStatus updates only isActive and returns the mapped product", asy
     price: { toString: () => "19.99" },
     quantity: 5,
     isActive: data.isActive,
-    category: { id: "cat-1", name: "Toys", slug: "toys" },
+    categories: [{ category: { id: "cat-1", name: "Toys", slug: "toys", type: "CATEGORY" } }],
     createdAt: new Date(),
     updatedAt: new Date(),
   }));
@@ -128,24 +145,6 @@ test("setActiveStatus updates only isActive and returns the mapped product", asy
 
   assert.equal(result.isActive, false);
   assert.deepEqual(updateMock.mock.calls[0].arguments, ["prod-1", { isActive: false }]);
-});
-
-test("nextSku continues after the highest number across all products with that prefix", async (t) => {
-  t.mock.method(productRepository, "findSkusWithPrefix", async () => [
-    "PAT-0002",
-    "pat-0015",
-    "PAT-0009",
-    "PAT-SPECIAL",
-    "PAT-12-A",
-  ]);
-
-  assert.equal(await productService.nextSku("PAT"), "PAT-0016");
-});
-
-test("nextSku starts at 0001 when the prefix is unused", async (t) => {
-  t.mock.method(productRepository, "findSkusWithPrefix", async () => []);
-
-  assert.equal(await productService.nextSku("DOC"), "DOC-0001");
 });
 
 test("create reports a unique-index race on sku as ConflictError", async (t) => {

@@ -1,6 +1,7 @@
 const publicRepository = require("./public.repository");
 const { SORT_OPTIONS } = require("./public.validation");
 const { NotFoundError } = require("../../utils/errors");
+const primaryCategory = require("../../utils/primaryCategory");
 
 class PublicService {
   async listCategories() {
@@ -56,6 +57,8 @@ class PublicService {
 
   // Storefront shape: no admin-only fields (isActive, timestamps).
   toProductResponse(product) {
+    const categories = (product.categories ?? []).map((link) => link.category);
+    const primary = primaryCategory(categories);
     return {
       id: product.id,
       name: product.name,
@@ -65,14 +68,8 @@ class PublicService {
       inStock: product.quantity > 0,
       imageUrl: product.imageUrl,
       description: product.description,
-      category: product.category
-        ? {
-            id: product.category.id,
-            name: product.category.name,
-            slug: product.category.slug,
-          }
-        : null,
-      categories: (product.categories ?? []).map((link) => link.category),
+      category: primary ? { id: primary.id, name: primary.name, slug: primary.slug } : null,
+      categories,
     };
   }
 }

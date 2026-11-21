@@ -1,6 +1,7 @@
 const productRepository = require("./product.repository");
 const categoryRepository = require("../category/category.repository");
 const { NotFoundError, BadRequestError, ConflictError } = require("../../utils/errors");
+const primaryCategory = require("../../utils/primaryCategory");
 
 // Two admins saving the same SKU at once both pass the lookup; the unique
 // index catches the second one, which should still read "SKU đã tồn tại".
@@ -82,17 +83,6 @@ class ProductService {
     return this.toResponse(product);
   }
 
-  // Next free "PREFIX-0001"-style SKU across every product, not just one page.
-  async nextSku(prefix) {
-    const pattern = new RegExp(`^${prefix}-(\\d+)$`, "i");
-    const highest = (await productRepository.findSkusWithPrefix(prefix)).reduce((max, sku) => {
-      const match = sku.match(pattern);
-      return match ? Math.max(max, Number(match[1])) : max;
-    }, 0);
-
-    return `${prefix}-${String(highest + 1).padStart(4, "0")}`;
-  }
-
   async update(id, data) {
     const existing = await productRepository.findById(id);
 
@@ -100,7 +90,7 @@ class ProductService {
       throw new NotFoundError("Không tìm thấy sản phẩm");
     }
 
-    if (data.categoryId && data.categoryId !== existing.categoryId) {
+    if (data.categoryIds) {
       await this.assertCategoriesExist(data.categoryIds);
     }
 
@@ -138,6 +128,8 @@ class ProductService {
   }
 
   toResponse(product) {
+    const categories = product.categories?.map((link) => link.category);
+    const primary = primaryCategory(categories ?? []);
     return {
       id: product.id,
       name: product.name,
@@ -147,16 +139,9 @@ class ProductService {
       imageUrl: product.imageUrl,
       description: product.description,
       isActive: product.isActive,
-      categoryId: product.categoryId,
-      category: product.category
-        ? {
-            id: product.category.id,
-            name: product.category.name,
-            slug: product.category.slug,
-          }
-        : undefined,
-      categoryIds: product.categories?.map((link) => link.category.id),
-      categories: product.categories?.map((link) => link.category),
+      category: primary ? { id: primary.id, name: primary.name, slug: primary.slug } : undefined,
+      categoryIds: categories?.map((category) => category.id),
+      categories,
       createdAt: product.createdAt,
       updatedAt: product.updatedAt,
     };

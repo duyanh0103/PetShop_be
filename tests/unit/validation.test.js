@@ -5,7 +5,6 @@ const { validateCreateCategory } = require("../../src/modules/category/category.
 const {
   validateCreateProduct,
   validateUpdateProduct,
-  validateNextSku,
 } = require("../../src/modules/product/product.validation");
 const { validateRegister, validateLogin } = require("../../src/modules/auth/auth.validation");
 const { validateListPublicProduct } = require("../../src/modules/public/public.validation");
@@ -254,18 +253,6 @@ test("validateCreateProduct upper-cases and trims the SKU", () => {
 
   assert.equal(called, true);
   assert.equal(req.body.sku, "ST-TUNA-70G");
-});
-
-test("validateNextSku upper-cases the prefix and rejects anything but letters/digits", () => {
-  const ok = { query: { prefix: "pat" } };
-  validateNextSku(ok, mockRes(), () => {});
-  assert.equal(ok.validatedQuery.prefix, "PAT");
-
-  const res = mockRes();
-  validateNextSku({ query: { prefix: "PA-T" } }, res, () => {
-    throw new Error("should not pass");
-  });
-  assert.equal(res.statusCode, 400);
 });
 
 
