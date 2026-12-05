@@ -1,6 +1,7 @@
 const { Prisma } = require("@prisma/client");
 
 const orderRepository = require("./order.repository");
+const orderNotification = require("./order.notification");
 const { ConflictError, ForbiddenError, NotFoundError } = require("../../utils/errors");
 
 const { Decimal } = Prisma;
@@ -167,7 +168,10 @@ class OrderService {
       return created;
     });
 
-    return this.toOrderResponse(order);
+    const response = this.toOrderResponse(order);
+    // Not awaited: the customer gets their 201 without waiting on the mail provider.
+    orderNotification.notifyNewOrder(response);
+    return response;
   }
 
   async listMine(userId, { page, limit }) {
