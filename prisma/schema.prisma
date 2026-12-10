@@ -85,6 +85,9 @@ model Product {
   quantity    Int
   imageUrl    String?
   description String?
+  // Sprint 6: chip label and storefront card title for the SKU group.
+  flavor      String?
+  groupName   String?
   isActive    Boolean           @default(true)
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt

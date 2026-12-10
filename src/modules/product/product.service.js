@@ -76,6 +76,8 @@ class ProductService {
       quantity: data.quantity ?? 0,
       imageUrl: data.imageUrl ?? null,
       description: data.description ?? null,
+      flavor: data.flavor || null,
+      groupName: data.groupName || null,
       isActive: data.isActive ?? true,
       categoryIds: data.categoryIds,
     }));
@@ -138,6 +140,8 @@ class ProductService {
       quantity: product.quantity,
       imageUrl: product.imageUrl,
       description: product.description,
+      flavor: product.flavor,
+      groupName: product.groupName,
       isActive: product.isActive,
       category: primary ? { id: primary.id, name: primary.name, slug: primary.slug } : undefined,
       categoryIds: categories?.map((category) => category.id),

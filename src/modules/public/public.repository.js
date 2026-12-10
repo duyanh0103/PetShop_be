@@ -24,7 +24,10 @@ class PublicRepository {
     const where = { isActive: true, ...visibleCategory(categorySlug) };
 
     if (search) {
-      where.name = { contains: search, mode: "insensitive" };
+      where.OR = [
+        { name: { contains: search, mode: "insensitive" } },
+        { groupName: { contains: search, mode: "insensitive" } },
+      ];
     }
 
     return where;
@@ -37,20 +40,23 @@ class PublicRepository {
     });
   }
 
-  async findProducts({ search, categorySlug, skip, take, orderBy }) {
+  // Every match, unpaginated: the service groups by SKU before paging.
+  // shortcut: grouping happens in memory, fine for a few hundred products; move to a SQL GROUP BY past a few thousand.
+  async findProducts({ search, categorySlug }) {
     return prisma.product.findMany({
       where: this.buildProductWhere({ search, categorySlug }),
-      skip,
-      take,
-      // Tie-break on id so pagination stays stable when sort keys collide.
-      orderBy: [orderBy, { id: "asc" }],
       include: productInclude,
     });
   }
 
-  async countProducts({ search, categorySlug }) {
-    return prisma.product.count({
-      where: this.buildProductWhere({ search, categorySlug }),
+  // Visible products whose SKU starts with "{groupCode}_"; the service drops non-standard SKUs.
+  async findGroupVariants(groupCode) {
+    return prisma.product.findMany({
+      where: {
+        isActive: true,
+        ...visibleCategory(),
+        sku: { startsWith: `${groupCode}_`, mode: "insensitive" },
+      },
     });
   }
 

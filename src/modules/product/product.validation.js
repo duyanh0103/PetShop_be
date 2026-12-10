@@ -13,6 +13,8 @@ const productFields = {
   quantity: z.coerce.number().int().nonnegative("Số lượng phải lớn hơn hoặc bằng 0"),
   imageUrl: z.string().trim().max(1000).optional().nullable(),
   description: z.string().trim().max(2000).optional().nullable(),
+  flavor: z.string().trim().max(100).optional().nullable(),
+  groupName: z.string().trim().max(255).optional().nullable(),
   isActive: z.boolean(),
   // First id is the primary category; duplicates are dropped.
   categoryIds: z

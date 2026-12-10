@@ -1,11 +1,12 @@
 const { z } = require("zod");
 
-// Storefront-facing sort options mapped to Prisma orderBy clauses.
+// Storefront sort options, as comparators over grouped product cards
+// (minPrice, latest createdAt, display name). Ties fall back to id in the service.
 const SORT_OPTIONS = {
-  newest: { createdAt: "desc" },
-  price_asc: { price: "asc" },
-  price_desc: { price: "desc" },
-  name_asc: { name: "asc" },
+  newest: (a, b) => b.latest - a.latest,
+  price_asc: (a, b) => a.minPrice - b.minPrice,
+  price_desc: (a, b) => b.minPrice - a.minPrice,
+  name_asc: (a, b) => a.name.localeCompare(b.name, "vi"),
 };
 
 const listPublicProductSchema = z.object({
