@@ -34,6 +34,12 @@ services:
         sync: false
       - key: CLOUDINARY_FOLDER
         value: cuc-meow/prod
+      - key: RESEND_API_KEY # email báo đơn mới; thiếu thì không gửi
+        sync: false
+      - key: ORDER_NOTIFY_EMAILS # vd: chu@gmail.com, nhanvien@gmail.com
+        sync: false
+      - key: ADMIN_APP_URL # vd: https://pet-shop-fe-coral.vercel.app (link "Xem đơn" trong email)
+        sync: false
       - key: SEED_SUPER_ADMIN_USERNAME # chỉ dùng khi chạy `npm run seed:admin`; có thể xoá sau khi seed
         sync: false
       - key: SEED_SUPER_ADMIN_PASSWORD

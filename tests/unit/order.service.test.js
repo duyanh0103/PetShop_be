@@ -2,6 +2,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 
 const orderRepository = require("../../src/modules/order/order.repository");
+const orderNotification = require("../../src/modules/order/order.notification");
 const orderService = require("../../src/modules/order/order.service");
 const {
   validateCreateOrder,
@@ -33,6 +34,8 @@ function mockTransaction(t, { products, user = { id: "user-1", isActive: true },
   t.mock.method(orderRepository, "nextOrderCode", async () => "PS20261104-0001");
 
   return {
+    // Mocked so a RESEND_API_KEY in a local .env never sends real mail from tests.
+    notify: t.mock.method(orderNotification, "notifyNewOrder", async () => true),
     decrementStock: t.mock.method(orderRepository, "decrementStock", async () => decrement),
     createOrder: t.mock.method(orderRepository, "createOrder", async ({ items, ...data }) => ({
       id: "order-1",
@@ -149,6 +152,21 @@ test("create prices the order from the database and snapshots the product", asyn
   assert.equal(order.items[0].unitPrice, 100000);
   assert.deepEqual(mocks.decrementStock.mock.calls[0].arguments, ["prod-1", 2, "tx"]);
   assert.equal(mocks.createOrder.mock.calls[0].arguments[1], "tx");
+  assert.equal(mocks.notify.mock.callCount(), 1);
+  assert.equal(mocks.notify.mock.calls[0].arguments[0], order);
+});
+
+test("create still returns the order when the email fails", async (t) => {
+  const mocks = mockTransaction(t, { products: [product()] });
+  mocks.notify.mock.mockImplementation(() => new Promise(() => {})); // provider hangs
+
+  const order = await orderService.create("user-1", {
+    ...CHECKOUT,
+    items: [{ productId: "prod-1", quantity: 1 }],
+    expectedTotal: 130000,
+  });
+
+  assert.equal(order.code, "PS20261104-0001");
 });
 
 test("create rejects when the price changed from what the customer saw", async (t) => {
@@ -165,6 +183,7 @@ test("create rejects when the price changed from what the customer saw", async (
   );
   assert.equal(mocks.decrementStock.mock.callCount(), 0);
   assert.equal(mocks.createOrder.mock.callCount(), 0);
+  assert.equal(mocks.notify.mock.callCount(), 0);
 });
 
 test("create rejects when stock is short at read time", async (t) => {
@@ -183,7 +202,7 @@ test("create rejects when stock is short at read time", async (t) => {
 });
 
 test("create aborts the transaction when another buyer takes the last stock", async (t) => {
-  mockTransaction(t, { products: [product({ quantity: 1 })], decrement: false });
+  const mocks = mockTransaction(t, { products: [product({ quantity: 1 })], decrement: false });
 
   await assert.rejects(
     () =>
@@ -194,6 +213,8 @@ test("create aborts the transaction when another buyer takes the last stock", as
       }),
     /không đủ hàng/
   );
+  // The order rolled back, so nobody is told about it.
+  assert.equal(mocks.notify.mock.callCount(), 0);
 });
 
 test("create runs the stock decrement last and generates the code outside the transaction", async (t) => {
