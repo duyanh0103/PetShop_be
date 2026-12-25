@@ -322,15 +322,13 @@ test("getMine hides another customer's order behind a 404", async (t) => {
 });
 
 test("cancelMine restocks every item that still has a product", async (t) => {
+  const items = [
+    { productId: "prod-1", quantity: 2, unitPrice: 1, lineTotal: 2, flavors: [] },
+    { productId: null, quantity: 5, unitPrice: 1, lineTotal: 5, flavors: [] },
+  ];
   t.mock.method(orderRepository, "transaction", (work) => work("tx"));
-  t.mock.method(orderRepository, "findOwnedById", async () => ({
-    id: "order-1",
-    status: "PENDING",
-    items: [
-      { productId: "prod-1", quantity: 2, unitPrice: 1, lineTotal: 2 },
-      { productId: null, quantity: 5, unitPrice: 1, lineTotal: 5 },
-    ],
-  }));
+  t.mock.method(orderRepository, "findOwnedById", async () => ({ id: "order-1", status: "PENDING", items }));
+  t.mock.method(orderRepository, "findItemsWithFlavors", async () => items);
   t.mock.method(orderRepository, "transitionStatus", async () => true);
   const restock = t.mock.method(orderRepository, "incrementStock", async () => ({ count: 1 }));
 
@@ -396,7 +394,7 @@ test("validation rejects a bad phone number with a Vietnamese message", () => {
 const adminOrder = (overrides = {}) => ({
   id: "order-1",
   status: "PENDING",
-  items: [{ id: "i1", productId: "prod-1", quantity: 2, unitPrice: 1, lineTotal: 2 }],
+  items: [{ id: "i1", productId: "prod-1", quantity: 2, unitPrice: 1, lineTotal: 2, flavors: [] }],
   user: { id: "user-1", username: "khach", fullName: "Khách", email: null, phone: null },
   ...overrides,
 });
@@ -404,6 +402,7 @@ const adminOrder = (overrides = {}) => ({
 function mockAdminUpdate(t, order, { changed = true } = {}) {
   t.mock.method(orderRepository, "transaction", (work) => work("tx"));
   t.mock.method(orderRepository, "findByIdAdmin", async () => order);
+  t.mock.method(orderRepository, "findItemsWithFlavors", async () => order.items);
 
   return {
     transition: t.mock.method(orderRepository, "transitionStatus", async () => changed),
@@ -413,7 +412,8 @@ function mockAdminUpdate(t, order, { changed = true } = {}) {
 
 for (const [from, to] of [
   ["PENDING", "CONFIRMED"],
-  ["CONFIRMED", "SHIPPING"],
+  ["CONFIRMED", "PREPARING"],
+  ["PREPARING", "SHIPPING"],
   ["SHIPPING", "COMPLETED"],
 ]) {
   test(`updateStatusAdmin moves ${from} to ${to} without touching stock`, async (t) => {
@@ -432,6 +432,8 @@ for (const [from, to] of [
   ["PENDING", "COMPLETED"],
   ["PENDING", "PENDING"],
   ["CONFIRMED", "COMPLETED"],
+  ["CONFIRMED", "SHIPPING"],
+  ["PREPARING", "CONFIRMED"],
   ["SHIPPING", "CANCELLED"],
   ["COMPLETED", "CANCELLED"],
   ["CANCELLED", "PENDING"],
@@ -472,7 +474,7 @@ test("admin order response exposes the next allowed statuses and the customer", 
 
   const order = await orderService.getAdmin("order-1");
 
-  assert.deepEqual(order.allowedStatuses, ["SHIPPING", "CANCELLED"]);
+  assert.deepEqual(order.allowedStatuses, ["PREPARING", "CANCELLED"]);
   assert.equal(order.customer.username, "khach");
 });
 

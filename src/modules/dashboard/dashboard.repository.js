@@ -1,4 +1,5 @@
 const prisma = require("../../configs/prisma");
+const { parseSku } = require("../../utils/skuGroup");
 
 const LOW_STOCK_THRESHOLD = 5;
 const LOW_STOCK_LIMIT = 10;
@@ -29,17 +30,24 @@ class DashboardRepository {
     return prisma.user.count({ where: { role: "CUSTOMER", createdAt: { gte: since } } });
   }
 
-  async findLowStockProducts() {
-    return prisma.product.findMany({
+  // Combos (pack > 1) are left out: since S7 their stock comes from the single packs.
+  // shortcut: filters in memory and also hides legacy combos that still keep their own stock; fine for a few hundred products.
+  async findAllLowStock() {
+    const products = await prisma.product.findMany({
       where: lowStockWhere,
-      take: LOW_STOCK_LIMIT,
       orderBy: [{ quantity: "asc" }, { name: "asc" }],
       select: { id: true, name: true, sku: true, quantity: true },
     });
+
+    return products.filter((product) => (parseSku(product.sku)?.packSize ?? 1) === 1);
+  }
+
+  async findLowStockProducts() {
+    return (await this.findAllLowStock()).slice(0, LOW_STOCK_LIMIT);
   }
 
   async countLowStockProducts() {
-    return prisma.product.count({ where: lowStockWhere });
+    return (await this.findAllLowStock()).length;
   }
 
   async findRecentOrders() {

@@ -137,6 +137,7 @@ test("dashboard reports zero for statuses with no orders and uses Vietnam day bo
   assert.deepEqual(summary.ordersByStatus, {
     PENDING: 3,
     CONFIRMED: 0,
+    PREPARING: 0,
     SHIPPING: 0,
     COMPLETED: 0,
     CANCELLED: 0,

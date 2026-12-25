@@ -98,8 +98,13 @@ test("getProductById returns the same-group variants, dropping look-alike SKUs",
 
   const product = await publicService.getProductById("a");
 
-  assert.deepEqual(product.variants.map((v) => v.id), ["b", "c", "a"]);
-  assert.deepEqual(product.variants[2], {
+  // The mix combo has no stock of its own (S7): 5 single packs cannot fill a 12.
+  assert.deepEqual(product.variants.map((v) => v.id), ["b", "a", "c"]);
+  assert.equal(product.variants[2].quantity, 0);
+  assert.equal(product.variants[2].mixNote, "Mix vị: đủ 1 vị (mỗi vị 1 gói) + 11 gói vị ngẫu nhiên, shop chọn");
+  assert.deepEqual(product.variants[1], {
+    mixNote: null,
+    mixFlavorCount: null,
     id: "a",
     sku: "SNAP70_DUA_1",
     flavor: "Cá ngừ & Dứa",

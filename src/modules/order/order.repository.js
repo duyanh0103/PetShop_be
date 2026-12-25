@@ -5,8 +5,10 @@ const {
   startOfNextVietnamDay,
 } = require("../../utils/vietnamTime");
 
+const itemsInclude = { include: { flavors: true } };
+
 const adminInclude = {
-  items: true,
+  items: itemsInclude,
   user: { select: { id: true, username: true, fullName: true, email: true, phone: true } },
 };
 
@@ -20,6 +22,56 @@ class OrderRepository {
     return prisma.product.findMany({
       where: { id: { in: ids }, isActive: true, categories: { some: { category: { isActive: true } } } },
     });
+  }
+
+  // Every sellable product of the given SKU groups: the single packs combos draw from.
+  async findSellableGroupProducts(groupCodes) {
+    return prisma.product.findMany({
+      where: {
+        isActive: true,
+        categories: { some: { category: { isActive: true } } },
+        OR: groupCodes.map((code) => ({ sku: { startsWith: `${code}_`, mode: "insensitive" } })),
+      },
+    });
+  }
+
+  // Single packs of the groups, active or not, for the staff flavor picker.
+  async findGroupSingles(groupCodes) {
+    return prisma.product.findMany({
+      where: {
+        OR: groupCodes.map((code) => ({ sku: { startsWith: `${code}_`, endsWith: "_1", mode: "insensitive" } })),
+        NOT: { sku: { contains: "_MIX_", mode: "insensitive" } },
+      },
+      orderBy: { sku: "asc" },
+    });
+  }
+
+  async findProductsByIds(ids) {
+    return prisma.product.findMany({ where: { id: { in: ids } } });
+  }
+
+  async findItemsWithFlavors(orderId, db = prisma) {
+    return db.orderItem.findMany({ where: { orderId }, include: { flavors: true } });
+  }
+
+  async findItemFlavors(orderItemId, db = prisma) {
+    return db.orderItemFlavor.findMany({ where: { orderItemId } });
+  }
+
+  async replaceItemFlavors(orderItemId, flavors, db = prisma) {
+    await db.orderItemFlavor.deleteMany({ where: { orderItemId } });
+    await db.orderItemFlavor.createMany({ data: flavors.map((flavor) => ({ ...flavor, orderItemId })) });
+    return db.orderItem.update({ where: { id: orderItemId }, data: { flavorsConfirmedAt: new Date() } });
+  }
+
+  // Row-locks the order while it is still in one of the statuses.
+  async touchOrder(id, statuses, db = prisma) {
+    const { count } = await db.order.updateMany({
+      where: { id, status: { in: statuses } },
+      data: { updatedAt: new Date() },
+    });
+
+    return count === 1;
   }
 
   async findUserById(id) {
@@ -61,8 +113,13 @@ class OrderRepository {
 
   async createOrder({ items, ...data }, db = prisma) {
     return db.order.create({
-      data: { ...data, items: { create: items } },
-      include: { items: true },
+      data: {
+        ...data,
+        items: {
+          create: items.map(({ flavors = [], ...item }) => ({ ...item, flavors: { create: flavors } })),
+        },
+      },
+      include: { items: itemsInclude },
     });
   }
 
@@ -72,7 +129,7 @@ class OrderRepository {
       skip,
       take,
       orderBy: { createdAt: "desc" },
-      include: { items: true },
+      include: { items: itemsInclude },
     });
   }
 
@@ -83,7 +140,7 @@ class OrderRepository {
   async findOwnedById(id, userId) {
     return prisma.order.findFirst({
       where: { id, userId },
-      include: { items: true },
+      include: { items: itemsInclude },
     });
   }
 
@@ -98,11 +155,17 @@ class OrderRepository {
     return count === 1;
   }
 
-  buildAdminWhere({ status, from, to, search }) {
+  buildAdminWhere({ status, from, to, search, needsFlavorSplit }) {
     const where = {};
 
     if (status) {
       where.status = status;
+    }
+
+    // "Cần chia vị": a mix line not yet split, on an order that can still be split.
+    if (needsFlavorSplit) {
+      where.items = { some: { mixNote: { not: null }, flavorsConfirmedAt: null } };
+      where.status ??= { in: ["PENDING", "CONFIRMED", "PREPARING"] };
     }
 
     if (from || to) {

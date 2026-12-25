@@ -11,6 +11,8 @@ const itemsSchema = z
         .int("Số lượng không hợp lệ")
         .min(1, "Số lượng phải từ 1 trở lên")
         .max(999, "Số lượng không được vượt quá 999"),
+      // Combo mix: how many flavors the customer saw in the note (S7-2 AC4).
+      mixFlavorCount: z.number().int().min(0).optional(),
     }),
     { error: "Giỏ hàng không hợp lệ" }
   )
@@ -49,7 +51,7 @@ const listOrderSchema = z.object({
   limit: z.coerce.number().int().min(1).max(50).optional().default(10),
 });
 
-const ORDER_STATUSES = ["PENDING", "CONFIRMED", "SHIPPING", "COMPLETED", "CANCELLED"];
+const ORDER_STATUSES = ["PENDING", "CONFIRMED", "PREPARING", "SHIPPING", "COMPLETED", "CANCELLED"];
 
 const dateFilter = z
   .string()
@@ -63,10 +65,29 @@ const listAdminOrderSchema = z.object({
   from: dateFilter,
   to: dateFilter,
   search: z.string().trim().optional(),
+  needsFlavorSplit: z
+    .enum(["true", "false"])
+    .optional()
+    .transform((value) => value === "true"),
 });
 
 const updateStatusSchema = z.object({
   status: z.enum(ORDER_STATUSES, { error: "Trạng thái không hợp lệ" }),
+});
+
+const saveFlavorsSchema = z.object({
+  flavors: z
+    .array(
+      z.object({
+        productId: z.string({ error: "Thiếu mã vị" }).trim().min(1, "Thiếu mã vị"),
+        quantity: z.number({ error: "Số gói không hợp lệ" }).int("Số gói không hợp lệ").min(0, "Số gói không được âm"),
+      }),
+      { error: "Bảng chia vị không hợp lệ" }
+    )
+    .max(100)
+    .refine((flavors) => new Set(flavors.map((flavor) => flavor.productId)).size === flavors.length, {
+      message: "Mỗi vị chỉ được nhập một lần",
+    }),
 });
 
 function validate(schema, source, target) {
@@ -92,4 +113,5 @@ module.exports = {
   validateListOrder: validate(listOrderSchema, "query", "validatedQuery"),
   validateListAdminOrder: validate(listAdminOrderSchema, "query", "validatedQuery"),
   validateUpdateOrderStatus: validate(updateStatusSchema, "body", "body"),
+  validateSaveFlavors: validate(saveFlavorsSchema, "body", "body"),
 };

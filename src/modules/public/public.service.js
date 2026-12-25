@@ -3,6 +3,18 @@ const { SORT_OPTIONS } = require("./public.validation");
 const { NotFoundError } = require("../../utils/errors");
 const primaryCategory = require("../../utils/primaryCategory");
 const { parseSku, groupKey, compareVariants } = require("../../utils/skuGroup");
+const { availableUnits, comboSources, mixFlavorCount, mixNote } = require("../../utils/comboStock");
+
+// Combos report the stock they can draw from their single packs (S7-1 AC2).
+const withComboStock = (products) =>
+  products.map((product) => ({ ...product, quantity: availableUnits(product, products) }));
+
+function mixInfo(product, products) {
+  const combo = comboSources(product, products);
+  if (!combo?.mix) return { mixNote: null, mixFlavorCount: null };
+  const count = mixFlavorCount(combo);
+  return { mixNote: mixNote(combo.packSize, count), mixFlavorCount: count };
+}
 
 class PublicService {
   async listCategories() {
@@ -23,7 +35,7 @@ class PublicService {
 
     const compare = SORT_OPTIONS[sort];
     const cards = [...groups.values()]
-      .map((group) => this.toGroupCard(group))
+      .map((group) => this.toGroupCard(withComboStock(group)))
       .sort((a, b) => compare(a, b) || (a.card.id < b.card.id ? -1 : 1));
 
     const total = cards.length;
@@ -48,15 +60,19 @@ class PublicService {
     }
 
     const parsed = parseSku(product.sku);
-    const siblings = parsed
-      ? (await publicRepository.findGroupVariants(parsed.groupCode)).filter(
-          (sibling) => groupKey(sibling.sku) === parsed.groupCode
-        )
-      : [product];
+    const siblings = withComboStock(
+      parsed
+        ? (await publicRepository.findGroupVariants(parsed.groupCode)).filter(
+            (sibling) => groupKey(sibling.sku) === parsed.groupCode
+          )
+        : [product]
+    );
+    const quantity = siblings.find((sibling) => sibling.id === product.id)?.quantity ?? product.quantity;
 
     return {
-      ...this.toProductResponse(product),
-      variants: siblings.sort(compareVariants).map(this.toVariantResponse),
+      ...this.toProductResponse({ ...product, quantity }),
+      ...mixInfo(product, siblings),
+      variants: siblings.sort(compareVariants).map((variant) => this.toVariantResponse(variant, siblings)),
     };
   }
 
@@ -86,9 +102,10 @@ class PublicService {
     };
   }
 
-  toVariantResponse(product) {
+  toVariantResponse(product, siblings) {
     const parsed = parseSku(product.sku);
     return {
+      ...mixInfo(product, siblings),
       id: product.id,
       sku: product.sku,
       flavor: product.flavor,

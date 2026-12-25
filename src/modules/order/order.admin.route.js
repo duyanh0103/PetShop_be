@@ -4,7 +4,11 @@ const authMiddleware = require("../../middlewares/auth.middleware");
 const authorize = require("../../middlewares/role.middleware");
 
 const orderController = require("./order.controller");
-const { validateListAdminOrder, validateUpdateOrderStatus } = require("./order.validation");
+const {
+  validateListAdminOrder,
+  validateSaveFlavors,
+  validateUpdateOrderStatus,
+} = require("./order.validation");
 
 const router = express.Router();
 
@@ -20,6 +24,10 @@ router.get("/:id", (req, res, next) =>
 
 router.patch("/:id/status", validateUpdateOrderStatus, (req, res, next) =>
   orderController.updateStatusAdmin(req, res, next)
+);
+
+router.put("/:id/items/:itemId/flavors", validateSaveFlavors, (req, res, next) =>
+  orderController.saveFlavorsAdmin(req, res, next)
 );
 
 module.exports = router;

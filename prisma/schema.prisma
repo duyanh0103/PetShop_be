@@ -22,6 +22,7 @@ enum Role {
 enum OrderStatus {
   PENDING
   CONFIRMED
+  PREPARING
   SHIPPING
   COMPLETED
   CANCELLED
@@ -78,21 +79,22 @@ model ProductCategory {
 }
 
 model Product {
-  id          String            @id @default(uuid())
-  name        String
-  sku         String            @unique
-  price       Decimal
-  quantity    Int
-  imageUrl    String?
-  description String?
+  id           String            @id @default(uuid())
+  name         String
+  sku          String            @unique
+  price        Decimal
+  quantity     Int
+  imageUrl     String?
+  description  String?
   // Sprint 6: chip label and storefront card title for the SKU group.
-  flavor      String?
-  groupName   String?
-  isActive    Boolean           @default(true)
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
-  categories  ProductCategory[]
-  orderItems  OrderItem[]
+  flavor       String?
+  groupName    String?
+  isActive     Boolean           @default(true)
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+  categories   ProductCategory[]
+  orderItems   OrderItem[]
+  orderFlavors OrderItemFlavor[]
 
   @@index([isActive])
 }
@@ -122,19 +124,38 @@ model Order {
 // Name, SKU, image and price are copied at purchase time, so an order keeps
 // its history after the product is edited or deleted.
 model OrderItem {
-  id          String   @id @default(uuid())
-  orderId     String
-  productId   String?
-  productName String
-  sku         String
-  imageUrl    String?
-  unitPrice   Decimal
-  quantity    Int
-  lineTotal   Decimal
-  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  product     Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  id                 String            @id @default(uuid())
+  orderId            String
+  productId          String?
+  productName        String
+  sku                String
+  imageUrl           String?
+  unitPrice          Decimal
+  quantity           Int
+  lineTotal          Decimal
+  // Combo mix line: the note the customer saw (S7). Null for every other line.
+  mixNote            String?
+  // When staff saved the flavor split; null on a mix line means "Cần chia vị".
+  flavorsConfirmedAt DateTime?
+  order              Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product            Product?          @relation(fields: [productId], references: [id], onDelete: SetNull)
+  flavors            OrderItemFlavor[]
 
   @@index([orderId])
+  @@index([productId])
+}
+
+// Single packs a combo line took from stock, per flavor (S7).
+model OrderItemFlavor {
+  id          String    @id @default(uuid())
+  orderItemId String
+  productId   String?
+  flavorName  String
+  quantity    Int
+  orderItem   OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  product     Product?  @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@unique([orderItemId, productId])
   @@index([productId])
 }
 

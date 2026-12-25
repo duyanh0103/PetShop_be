@@ -106,6 +106,19 @@ class OrderController {
       return next(error);
     }
   }
+
+  async saveFlavorsAdmin(req, res, next) {
+    try {
+      const order = await orderService.saveFlavorsAdmin(req.params.id, req.params.itemId, req.body.flavors);
+
+      return res.status(200).json({
+        message: "Đã lưu bảng chia vị",
+        data: order,
+      });
+    } catch (error) {
+      return next(error);
+    }
+  }
 }
 
 module.exports = new OrderController();

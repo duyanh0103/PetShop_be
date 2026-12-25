@@ -2,7 +2,15 @@ const { Prisma } = require("@prisma/client");
 
 const orderRepository = require("./order.repository");
 const orderNotification = require("./order.notification");
-const { ConflictError, ForbiddenError, NotFoundError } = require("../../utils/errors");
+const { BadRequestError, ConflictError, ForbiddenError, NotFoundError } = require("../../utils/errors");
+const {
+  availableUnits,
+  comboSources,
+  flavorName,
+  mixFlavorCount,
+  mixNote,
+} = require("../../utils/comboStock");
+const { parseSku } = require("../../utils/skuGroup");
 
 const { Decimal } = Prisma;
 
@@ -15,6 +23,7 @@ const LINE_STATUS = {
 const ORDER_STATUS = {
   PENDING: "PENDING",
   CONFIRMED: "CONFIRMED",
+  PREPARING: "PREPARING",
   SHIPPING: "SHIPPING",
   COMPLETED: "COMPLETED",
   CANCELLED: "CANCELLED",
@@ -22,11 +31,24 @@ const ORDER_STATUS = {
 
 const ALLOWED_TRANSITIONS = {
   PENDING: [ORDER_STATUS.CONFIRMED, ORDER_STATUS.CANCELLED],
-  CONFIRMED: [ORDER_STATUS.SHIPPING, ORDER_STATUS.CANCELLED],
+  CONFIRMED: [ORDER_STATUS.PREPARING, ORDER_STATUS.CANCELLED],
+  PREPARING: [ORDER_STATUS.SHIPPING, ORDER_STATUS.CANCELLED],
   SHIPPING: [ORDER_STATUS.COMPLETED],
   COMPLETED: [],
   CANCELLED: [],
 };
+
+// Before shipping, staff may still split combo flavors (S7-3 AC5).
+const SPLITTABLE_STATUSES = [ORDER_STATUS.PENDING, ORDER_STATUS.CONFIRMED, ORDER_STATUS.PREPARING];
+
+const needsFlavorSplit = (item) => Boolean(item.mixNote) && !item.flavorsConfirmedAt;
+
+// Sums quantities per product id, sorted so concurrent transactions lock rows in the same order.
+function sumById(entries) {
+  const totals = new Map();
+  for (const { id, quantity } of entries) totals.set(id, (totals.get(id) ?? 0) + quantity);
+  return [...totals].sort(([a], [b]) => a.localeCompare(b));
+}
 
 function getShippingConfig() {
   return {
@@ -37,45 +59,111 @@ function getShippingConfig() {
 
 // The same product can be sent twice (e.g. two stale tabs); treat it as one line.
 function mergeItems(items) {
-  const quantities = new Map();
+  const merged = new Map();
 
-  for (const { productId, quantity } of items) {
-    quantities.set(productId, (quantities.get(productId) ?? 0) + quantity);
+  for (const { productId, quantity, mixFlavorCount } of items) {
+    const line = merged.get(productId) ?? { productId, quantity: 0 };
+    line.quantity += quantity;
+    if (mixFlavorCount !== undefined) line.mixFlavorCount = mixFlavorCount;
+    merged.set(productId, line);
   }
 
-  return [...quantities].map(([productId, quantity]) => ({ productId, quantity }));
+  return [...merged.values()];
 }
 
-function toLine({ productId, quantity }, product) {
-  if (!product || product.quantity === 0) {
-    return {
-      productId,
-      quantity,
-      status: LINE_STATUS.UNAVAILABLE,
-      available: 0,
+// Takes stock for one line from `remaining`, all or nothing.
+function take(remaining, needs) {
+  if (!needs.every(({ id, quantity }) => remaining.get(id) >= quantity)) return false;
+  for (const { id, quantity } of needs) remaining.set(id, remaining.get(id) - quantity);
+  return true;
+}
+
+// Plans every line against one shared stock pool, so a single pack and a combo of
+// the same flavor are checked together (S7-2 AC1). Fixed lines (own stock, one-flavor
+// combos) go first; mix combos then share what is left of their group.
+function planLines(items, products) {
+  const productById = new Map(products.map((product) => [product.id, product]));
+  const remaining = new Map(products.map((product) => [product.id, Math.max(product.quantity, 0)]));
+
+  const lines = items.map((item) => {
+    const product = productById.get(item.productId);
+    const available = product ? availableUnits(product, products) : 0;
+    const unitPrice = product ? new Decimal(product.price) : new Decimal(0);
+    const combo = product ? comboSources(product, products) : null;
+
+    const line = {
+      ...item,
       product: product ?? null,
-      unitPrice: product ? new Decimal(product.price) : new Decimal(0),
+      available,
+      unitPrice,
+      combo,
+      takes: [],
+      flavors: [],
+      status: LINE_STATUS.UNAVAILABLE,
       lineTotal: new Decimal(0),
     };
+
+    if (!product || available === 0) return line;
+
+    line.status = LINE_STATUS.OK;
+    line.lineTotal = unitPrice.times(item.quantity);
+
+    if (combo?.mix) {
+      line.mixFlavorCountNow = mixFlavorCount(combo);
+      line.mixNote = mixNote(combo.packSize, line.mixFlavorCountNow);
+    } else if (combo) {
+      const [single] = combo.singles;
+      line.takes = [{ id: single.id, quantity: combo.packSize * item.quantity }];
+      line.flavors = [{ productId: single.id, flavorName: flavorName(single), quantity: combo.packSize * item.quantity }];
+    } else {
+      line.takes = [{ id: product.id, quantity: item.quantity }];
+    }
+
+    return line;
+  });
+
+  for (const line of lines) {
+    if (line.status === LINE_STATUS.OK && !line.combo?.mix && !take(remaining, line.takes)) {
+      line.status = LINE_STATUS.INSUFFICIENT;
+    }
   }
 
-  const unitPrice = new Decimal(product.price);
+  for (const line of lines) {
+    if (line.status !== LINE_STATUS.OK || !line.combo?.mix) continue;
 
-  return {
-    productId,
-    quantity,
-    status: product.quantity < quantity ? LINE_STATUS.INSUFFICIENT : LINE_STATUS.OK,
-    available: product.quantity,
-    product,
-    unitPrice,
-    lineTotal: unitPrice.times(quantity),
-  };
+    const { singles, packSize } = line.combo;
+    const need = packSize * line.quantity;
+    const pool = singles.reduce((sum, single) => sum + remaining.get(single.id), 0);
+
+    if (pool < need) {
+      line.status = LINE_STATUS.INSUFFICIENT;
+      continue;
+    }
+
+    // Draft split (S7-2 AC2): up to one pack per combo of each in-stock flavor, taken
+    // from stock now. The random rest is only counted here; staff take it when splitting.
+    let left = need;
+    for (const single of singles) {
+      const quantity = Math.min(line.quantity, remaining.get(single.id), left);
+      if (quantity === 0) continue;
+      line.takes.push({ id: single.id, quantity });
+      line.flavors.push({ productId: single.id, flavorName: flavorName(single), quantity });
+      remaining.set(single.id, remaining.get(single.id) - quantity);
+      left -= quantity;
+    }
+    for (const single of singles) {
+      const quantity = Math.min(remaining.get(single.id), left);
+      remaining.set(single.id, remaining.get(single.id) - quantity);
+      left -= quantity;
+    }
+  }
+
+  return lines;
 }
 
 // Single source of pricing: the cart, checkout and order creation all use it.
 function buildQuote(items, products) {
-  const productById = new Map(products.map((product) => [product.id, product]));
-  const lines = items.map((item) => toLine(item, productById.get(item.productId)));
+  const lines = planLines(items, products);
 
   const subtotal = lines.reduce((sum, line) => sum.plus(line.lineTotal), new Decimal(0));
   const { fee, freeThreshold } = getShippingConfig();
@@ -94,14 +182,31 @@ function buildQuote(items, products) {
 class OrderService {
   async quote(items) {
     const merged = mergeItems(items);
-    const products = await orderRepository.findSellableProducts(merged.map((item) => item.productId));
+    const products = await this.loadSellable(merged.map((item) => item.productId));
 
     return this.toQuoteResponse(buildQuote(merged, products));
   }
 
+  // Line products plus the single packs their combos draw from.
+  async loadSellable(productIds) {
+    const products = await orderRepository.findSellableProducts(productIds);
+    const groupCodes = [
+      ...new Set(
+        products
+          .map((product) => parseSku(product.sku))
+          .filter((parsed) => parsed && parsed.packSize > 1)
+          .map((parsed) => parsed.groupCode)
+      ),
+    ];
+
+    if (!groupCodes.length) return products;
+
+    const groupProducts = await orderRepository.findSellableGroupProducts(groupCodes);
+    return [...new Map([...products, ...groupProducts].map((product) => [product.id, product])).values()];
+  }
+
   async create(userId, { items, expectedTotal, ...shipping }) {
-    // Sorted so two orders sharing products lock rows in the same order and cannot deadlock.
-    const merged = mergeItems(items).sort((a, b) => a.productId.localeCompare(b.productId));
+    const merged = mergeItems(items);
 
     // Checks run outside the transaction: nothing is locked yet, and the
     // conditional decrement below re-checks stock under the row lock anyway.
@@ -111,7 +216,7 @@ class OrderService {
       throw new ForbiddenError("Tài khoản đã bị khoá");
     }
 
-    const products = await orderRepository.findSellableProducts(merged.map((item) => item.productId));
+    const products = await this.loadSellable(merged.map((item) => item.productId));
     const quote = buildQuote(merged, products);
 
     if (!quote.canCheckout) {
@@ -127,11 +232,22 @@ class OrderService {
       );
     }
 
+    // S7-2 AC4: the mix note changed since the customer saw it.
+    const changedMix = quote.lines.find(
+      (line) => line.mixNote && line.mixFlavorCount !== undefined && line.mixFlavorCount !== line.mixFlavorCountNow
+    );
+
+    if (changedMix) {
+      throw new ConflictError(`${changedMix.product.name}: ${changedMix.mixNote}. Vui lòng kiểm tra lại đơn hàng`);
+    }
+
     if (!quote.total.equals(expectedTotal)) {
       throw new ConflictError("Giá sản phẩm đã thay đổi, vui lòng kiểm tra lại đơn hàng");
     }
 
     const code = await orderRepository.nextOrderCode();
+    const now = new Date();
+    const productName = new Map(products.map((product) => [product.id, product.name]));
 
     const order = await orderRepository.transaction(async (tx) => {
       const created = await orderRepository.createOrder(
@@ -150,6 +266,10 @@ class OrderService {
             unitPrice: line.unitPrice,
             quantity: line.quantity,
             lineTotal: line.lineTotal,
+            mixNote: line.mixNote ?? null,
+            // A one-flavor combo has nothing left to split.
+            flavorsConfirmedAt: line.combo && !line.combo.mix ? now : null,
+            flavors: line.flavors,
           })),
         },
         tx
@@ -157,11 +277,11 @@ class OrderService {
 
       // Last step on purpose: buyers of the same product wait on these row
       // locks until commit, so they must be held as briefly as possible.
-      for (const line of quote.lines) {
-        const decremented = await orderRepository.decrementStock(line.productId, line.quantity, tx);
+      for (const [productId, quantity] of sumById(quote.lines.flatMap((line) => line.takes))) {
+        const decremented = await orderRepository.decrementStock(productId, quantity, tx);
 
         if (!decremented) {
-          throw new ConflictError(`Sản phẩm không đủ hàng: ${line.product.name}`);
+          throw new ConflictError(`Sản phẩm không đủ hàng: ${productName.get(productId)}`);
         }
       }
 
@@ -243,7 +363,99 @@ class OrderService {
       throw new NotFoundError("Không tìm thấy đơn hàng");
     }
 
-    return this.toAdminOrderResponse(order);
+    return this.toAdminOrderResponse(order, await this.loadFlavorOptions(order));
+  }
+
+  // Per mix line: every single pack of its group, so staff can pick flavors (S7-3 AC1).
+  async loadFlavorOptions(order) {
+    const mixItems = order.items.filter((item) => item.mixNote && parseSku(item.sku));
+    if (!mixItems.length) return {};
+
+    const groupCodes = [...new Set(mixItems.map((item) => parseSku(item.sku).groupCode))];
+    const products = await orderRepository.findGroupSingles(groupCodes);
+
+    return Object.fromEntries(
+      mixItems.map((item) => {
+        const { groupCode } = parseSku(item.sku);
+        const options = products
+          .filter((product) => parseSku(product.sku)?.groupCode === groupCode)
+          .map((product) => ({
+            productId: product.id,
+            sku: product.sku,
+            flavorName: flavorName(product),
+            stock: product.quantity,
+            isActive: product.isActive,
+          }));
+        return [item.id, options];
+      })
+    );
+  }
+
+  async saveFlavorsAdmin(orderId, itemId, flavors) {
+    const order = await orderRepository.findByIdAdmin(orderId);
+    const item = order?.items.find((orderItem) => orderItem.id === itemId);
+    const parsed = item && parseSku(item.sku);
+
+    if (!item || !item.mixNote || !parsed) {
+      throw new NotFoundError("Không tìm thấy dòng combo mix");
+    }
+
+    if (!SPLITTABLE_STATUSES.includes(order.status)) {
+      throw new ConflictError("Chỉ chia vị được khi đơn chưa giao");
+    }
+
+    const wanted = flavors.filter((flavor) => flavor.quantity > 0);
+    const need = parsed.packSize * item.quantity;
+    const total = wanted.reduce((sum, flavor) => sum + flavor.quantity, 0);
+
+    if (total !== need) {
+      throw new BadRequestError(`Phải chia đủ ${need} gói, hiện đang ${total} gói`);
+    }
+
+    const products = await orderRepository.findProductsByIds(wanted.map((flavor) => flavor.productId));
+    const productById = new Map(products.map((product) => [product.id, product]));
+    const outsider = wanted.find((flavor) => {
+      const single = parseSku(productById.get(flavor.productId)?.sku ?? "");
+      return !single || single.groupCode !== parsed.groupCode || single.packSize !== 1 || single.flavorCode === "MIX";
+    });
+
+    if (outsider) {
+      throw new BadRequestError("Có vị không thuộc combo này");
+    }
+
+    await orderRepository.transaction(async (tx) => {
+      // Locks the order row: a concurrent cancel or split waits, then sees our rows.
+      const locked = await orderRepository.touchOrder(orderId, SPLITTABLE_STATUSES, tx);
+
+      if (!locked) {
+        throw new ConflictError("Đơn hàng vừa được cập nhật, vui lòng tải lại");
+      }
+
+      const current = await orderRepository.findItemFlavors(itemId, tx);
+      const deltas = sumById([
+        ...wanted.map((flavor) => ({ id: flavor.productId, quantity: flavor.quantity })),
+        ...current.filter((flavor) => flavor.productId).map((flavor) => ({ id: flavor.productId, quantity: -flavor.quantity })),
+      ]);
+
+      for (const [productId, delta] of deltas) {
+        if (delta > 0 && !(await orderRepository.decrementStock(productId, delta, tx))) {
+          throw new ConflictError(`Không đủ hàng: ${flavorName(productById.get(productId))}`);
+        }
+        if (delta < 0) await orderRepository.incrementStock(productId, -delta, tx);
+      }
+
+      await orderRepository.replaceItemFlavors(
+        itemId,
+        wanted.map((flavor) => ({
+          productId: flavor.productId,
+          flavorName: flavorName(productById.get(flavor.productId)),
+          quantity: flavor.quantity,
+        })),
+        tx
+      );
+    });
+
+    return this.getAdmin(orderId);
   }
 
   async updateStatusAdmin(id, status) {
@@ -255,6 +467,10 @@ class OrderService {
 
     if (!ALLOWED_TRANSITIONS[existing.status].includes(status)) {
       throw new ConflictError("Không thể chuyển đơn hàng sang trạng thái này");
+    }
+
+    if (status === ORDER_STATUS.SHIPPING && existing.items.some(needsFlavorSplit)) {
+      throw new ConflictError("Còn combo chưa chia vị");
     }
 
     return this.toAdminOrderResponse(await this.applyStatusChange(existing, status));
@@ -272,13 +488,18 @@ class OrderService {
 
       if (status !== ORDER_STATUS.CANCELLED) return;
 
-      // Items of a since-deleted product have no stock left to return.
-      const restockable = order.items
-        .filter((item) => item.productId)
-        .sort((a, b) => a.productId.localeCompare(b.productId));
+      // Read under the order row lock just taken, so a flavor split saved a moment ago is
+      // what gets returned. Combo lines return their single packs; older lines (no flavor
+      // rows) return to their own product. A since-deleted product has no stock to return.
+      const items = await orderRepository.findItemsWithFlavors(order.id, tx);
+      const returns = items.flatMap((item) =>
+        item.flavors.length
+          ? item.flavors.map((flavor) => ({ id: flavor.productId, quantity: flavor.quantity }))
+          : [{ id: item.productId, quantity: item.quantity }]
+      );
 
-      for (const item of restockable) {
-        await orderRepository.incrementStock(item.productId, item.quantity, tx);
+      for (const [productId, quantity] of sumById(returns.filter((entry) => entry.id))) {
+        await orderRepository.incrementStock(productId, quantity, tx);
       }
     });
 
@@ -290,6 +511,8 @@ class OrderService {
       items: quote.lines.map((line) => ({
         productId: line.productId,
         name: line.product?.name ?? null,
+        mixNote: line.mixNote ?? null,
+        mixFlavorCount: line.mixFlavorCountNow ?? null,
         imageUrl: line.product?.imageUrl ?? null,
         unitPrice: Number(line.unitPrice),
         quantity: line.quantity,
@@ -327,15 +550,35 @@ class OrderService {
         unitPrice: Number(item.unitPrice),
         quantity: item.quantity,
         lineTotal: Number(item.lineTotal),
+        mixNote: item.mixNote ?? null,
+        // The customer sees the split only once staff saved it (S7-4 AC5).
+        flavors: item.flavorsConfirmedAt ? this.toFlavorsResponse(item.flavors) : [],
       })),
       createdAt: order.createdAt,
       updatedAt: order.updatedAt,
     };
   }
 
-  toAdminOrderResponse(order) {
+  toFlavorsResponse(flavors = []) {
+    return flavors.map(({ productId, flavorName: name, quantity }) => ({ productId, flavorName: name, quantity }));
+  }
+
+  toAdminOrderResponse(order, flavorOptions = {}) {
+    const base = this.toOrderResponse(order);
+
     return {
-      ...this.toOrderResponse(order),
+      ...base,
+      items: base.items.map((item, index) => {
+        const source = order.items[index];
+        return {
+          ...item,
+          flavors: this.toFlavorsResponse(source.flavors),
+          flavorsConfirmedAt: source.flavorsConfirmedAt ?? null,
+          needsFlavorSplit: needsFlavorSplit(source),
+          ...(flavorOptions[source.id] && { flavorOptions: flavorOptions[source.id] }),
+        };
+      }),
+      needsFlavorSplit: order.items.some(needsFlavorSplit),
       customer: order.user,
       allowedStatuses: ALLOWED_TRANSITIONS[order.status],
     };

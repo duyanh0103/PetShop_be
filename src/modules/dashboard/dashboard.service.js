@@ -5,7 +5,7 @@ const {
   startOfVietnamMonth,
 } = require("../../utils/vietnamTime");
 
-const ORDER_STATUSES = ["PENDING", "CONFIRMED", "SHIPPING", "COMPLETED", "CANCELLED"];
+const ORDER_STATUSES = ["PENDING", "CONFIRMED", "PREPARING", "SHIPPING", "COMPLETED", "CANCELLED"];
 
 class DashboardService {
   async getSummary(now = new Date()) {
