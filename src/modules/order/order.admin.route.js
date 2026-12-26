@@ -8,6 +8,7 @@ const {
   validateListAdminOrder,
   validateSaveFlavors,
   validateUpdateOrderStatus,
+  validateUpdatePayment,
 } = require("./order.validation");
 
 const router = express.Router();
@@ -24,6 +25,10 @@ router.get("/:id", (req, res, next) =>
 
 router.patch("/:id/status", validateUpdateOrderStatus, (req, res, next) =>
   orderController.updateStatusAdmin(req, res, next)
+);
+
+router.patch("/:id/payment", validateUpdatePayment, (req, res, next) =>
+  orderController.updatePaymentAdmin(req, res, next)
 );
 
 router.put("/:id/items/:itemId/flavors", validateSaveFlavors, (req, res, next) =>

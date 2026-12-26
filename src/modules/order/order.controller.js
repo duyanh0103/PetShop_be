@@ -16,7 +16,7 @@ class OrderController {
 
   async create(req, res, next) {
     try {
-      const order = await orderService.create(req.user.id, req.body);
+      const order = await orderService.create(req.user?.id ?? null, req.body, { clientIp: req.ip });
 
       return res.status(201).json({
         message: "Đặt hàng thành công",
@@ -67,6 +67,45 @@ class OrderController {
     }
   }
 
+  async lookup(req, res, next) {
+    try {
+      const order = await orderService.lookupPublic(req.body, req.ip);
+
+      return res.status(200).json({
+        message: "Lấy thông tin đơn hàng thành công",
+        data: order,
+      });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  async cancelByLookup(req, res, next) {
+    try {
+      const order = await orderService.cancelByLookup(req.body, req.ip);
+
+      return res.status(200).json({
+        message: "Huỷ đơn hàng thành công",
+        data: order,
+      });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  async updatePaymentAdmin(req, res, next) {
+    try {
+      const order = await orderService.updatePaymentAdmin(req.params.id, req.body.paymentStatus);
+
+      return res.status(200).json({
+        message: "Cập nhật thanh toán thành công",
+        data: order,
+      });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
   async listAdmin(req, res, next) {
     try {
       const result = await orderService.listAdmin(req.validatedQuery);
@@ -96,7 +135,7 @@ class OrderController {
 
   async updateStatusAdmin(req, res, next) {
     try {
-      const order = await orderService.updateStatusAdmin(req.params.id, req.body.status);
+      const order = await orderService.updateStatusAdmin(req.params.id, req.body.status, req.body.cancelReason);
 
       return res.status(200).json({
         message: "Cập nhật trạng thái đơn hàng thành công",

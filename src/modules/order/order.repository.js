@@ -4,6 +4,7 @@ const {
   startOfVietnamDay,
   startOfNextVietnamDay,
 } = require("../../utils/vietnamTime");
+const { normalizePhone } = require("../../utils/phone");
 
 const itemsInclude = { include: { flavors: true } };
 
@@ -145,21 +146,56 @@ class OrderRepository {
   }
 
   // Guarded on the status the caller saw: of two concurrent changes only one
-  // applies, so a cancel can never restock the same order twice.
-  async transitionStatus(id, from, to, db = prisma) {
+  // applies, so a cancel can never restock the same order twice. `data` carries
+  // the fields that change with it (cancel reason, payment).
+  async transitionStatus(id, from, to, db = prisma, data = {}) {
     const { count } = await db.order.updateMany({
       where: { id, status: from },
-      data: { status: to },
+      data: { ...data, status: to },
     });
 
     return count === 1;
   }
 
-  buildAdminWhere({ status, from, to, search, needsFlavorSplit }) {
+  // Guarded like transitionStatus, on the payment status the caller saw.
+  async updatePayment(id, { status, paymentStatus }, data, db = prisma) {
+    const { count } = await db.order.updateMany({ where: { id, status, paymentStatus }, data });
+    return count === 1;
+  }
+
+  // Unpaid PENDING orders placed before `before` (S8-3).
+  async findOverdue(before) {
+    return prisma.order.findMany({
+      where: { status: "PENDING", paymentStatus: "UNPAID", createdAt: { lt: before } },
+      select: { id: true, status: true, createdAt: true },
+    });
+  }
+
+  async countPending({ shippingPhone, clientIp }) {
+    const [byPhone, byIp] = await Promise.all([
+      prisma.order.count({ where: { status: "PENDING", shippingPhone } }),
+      clientIp ? prisma.order.count({ where: { status: "PENDING", clientIp } }) : 0,
+    ]);
+    return Math.max(byPhone, byIp);
+  }
+
+  async countByPhone(shippingPhone) {
+    return prisma.order.count({ where: { shippingPhone } });
+  }
+
+  async findByCodeAndPhone(code, shippingPhone) {
+    return prisma.order.findFirst({ where: { code, shippingPhone }, include: { items: itemsInclude } });
+  }
+
+  buildAdminWhere({ status, from, to, search, needsFlavorSplit, paymentStatus }) {
     const where = {};
 
     if (status) {
       where.status = status;
+    }
+
+    if (paymentStatus) {
+      where.paymentStatus = paymentStatus;
     }
 
     // "Cần chia vị": a mix line not yet split, on an order that can still be split.
@@ -178,7 +214,8 @@ class OrderRepository {
     if (search) {
       where.OR = [
         { code: { contains: search, mode: "insensitive" } },
-        { shippingPhone: { contains: search } },
+        // "+84 912…" finds the stored 0912… (S8-6 AC2).
+        { shippingPhone: { contains: normalizePhone(search) ?? search } },
         { shippingName: { contains: search, mode: "insensitive" } },
       ];
     }
@@ -191,7 +228,8 @@ class OrderRepository {
       where: this.buildAdminWhere(filters),
       skip,
       take,
-      orderBy: { createdAt: "desc" },
+      // Pending orders oldest first: the next to auto-cancel is on top (S8-3 AC2).
+      orderBy: { createdAt: filters.status === "PENDING" ? "asc" : "desc" },
       include: adminInclude,
     });
   }

@@ -1,4 +1,4 @@
-const { test } = require("node:test");
+const { mock, test } = require("node:test");
 const assert = require("node:assert/strict");
 
 const orderRepository = require("../../src/modules/order/order.repository");
@@ -6,6 +6,11 @@ const orderNotification = require("../../src/modules/order/order.notification");
 const orderService = require("../../src/modules/order/order.service");
 const { availableUnits, mixNote } = require("../../src/utils/comboStock");
 const { BadRequestError, ConflictError } = require("../../src/utils/errors");
+
+// S8: these reads run before every order operation; unit tests have no database.
+mock.method(orderRepository, "findOverdue", async () => []);
+mock.method(orderRepository, "countPending", async () => 0);
+mock.method(orderRepository, "countByPhone", async () => 1);
 
 const p = (sku, quantity, extra = {}) => ({
   id: sku,

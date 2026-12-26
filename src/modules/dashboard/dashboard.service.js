@@ -1,4 +1,5 @@
 const dashboardRepository = require("./dashboard.repository");
+const orderService = require("../order/order.service");
 const {
   toVietnamDate,
   startOfVietnamDay,
@@ -9,6 +10,8 @@ const ORDER_STATUSES = ["PENDING", "CONFIRMED", "PREPARING", "SHIPPING", "COMPLE
 
 class DashboardService {
   async getSummary(now = new Date()) {
+    // Counts must not include orders that already expired (S8-3).
+    await orderService.expireOverdueOrders();
     const startOfToday = startOfVietnamDay(toVietnamDate(now));
 
     const [

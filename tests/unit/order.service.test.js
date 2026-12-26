@@ -1,4 +1,4 @@
-const { test } = require("node:test");
+const { mock, test } = require("node:test");
 const assert = require("node:assert/strict");
 
 const orderRepository = require("../../src/modules/order/order.repository");
@@ -10,6 +10,11 @@ const {
 } = require("../../src/modules/order/order.validation");
 const { errorHandler } = require("../../src/middlewares/error.middleware");
 const { ConflictError, ForbiddenError, NotFoundError } = require("../../src/utils/errors");
+
+// S8: these reads run before every order operation; unit tests have no database.
+mock.method(orderRepository, "findOverdue", async () => []);
+mock.method(orderRepository, "countPending", async () => 0);
+mock.method(orderRepository, "countByPhone", async () => 1);
 
 const product = (overrides = {}) => ({
   id: "prod-1",
@@ -388,7 +393,7 @@ test("validation rejects a bad phone number with a Vietnamese message", () => {
   });
 
   assert.equal(statusCode, 400);
-  assert.equal(payload.errors.shippingPhone[0], "Số điện thoại phải gồm 10 chữ số và bắt đầu bằng 0");
+  assert.equal(payload.errors.shippingPhone[0], "Số điện thoại di động không hợp lệ");
 });
 
 const adminOrder = (overrides = {}) => ({
@@ -422,7 +427,7 @@ for (const [from, to] of [
     const order = await orderService.updateStatusAdmin("order-1", to);
 
     assert.equal(order.status, to);
-    assert.deepEqual(transition.mock.calls[0].arguments, ["order-1", from, to, "tx"]);
+    assert.deepEqual(transition.mock.calls[0].arguments.slice(0, 4), ["order-1", from, to, "tx"]);
     assert.equal(restock.mock.callCount(), 0);
   });
 }

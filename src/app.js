@@ -6,6 +6,9 @@ const { notFoundHandler, errorHandler } = require("./middlewares/error.middlewar
 
 const app = express();
 
+// Render sits behind one proxy; req.ip must be the customer's for the per-IP limits (S8).
+app.set("trust proxy", 1);
+
 // FE (Vite) chạy port khác BE -> cần bật CORS. Danh sách origin đọc từ env,
 // tách bởi dấu phẩy; mặc định cho phép các port dev phổ biến của Vite/CRA.
 const allowedOrigins = (

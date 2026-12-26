@@ -44,8 +44,15 @@ class ConflictError extends AppError {
   }
 }
 
+class TooManyRequestsError extends AppError {
+  constructor(message = "Thao tác quá nhiều lần, vui lòng thử lại sau") {
+    super(message, 429);
+  }
+}
+
 module.exports = {
   AppError,
+  TooManyRequestsError,
   BadRequestError,
   UnauthorizedError,
   ForbiddenError,

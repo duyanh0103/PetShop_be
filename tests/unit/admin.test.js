@@ -1,4 +1,4 @@
-const { test } = require("node:test");
+const { mock, test } = require("node:test");
 const assert = require("node:assert/strict");
 
 const authRepository = require("../../src/modules/auth/auth.repository");
@@ -7,9 +7,12 @@ const customerRepository = require("../../src/modules/customer/customer.reposito
 const customerService = require("../../src/modules/customer/customer.service");
 const dashboardRepository = require("../../src/modules/dashboard/dashboard.repository");
 const dashboardService = require("../../src/modules/dashboard/dashboard.service");
+const orderRepository = require("../../src/modules/order/order.repository");
 const { signToken } = require("../../src/utils/jwt");
 const { startOfVietnamMonth } = require("../../src/utils/vietnamTime");
 const { NotFoundError } = require("../../src/utils/errors");
+
+mock.method(orderRepository, "findOverdue", async () => []);
 
 const CUSTOMER = {
   id: "user-1",

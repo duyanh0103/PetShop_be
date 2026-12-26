@@ -1,6 +1,14 @@
 const { z } = require("zod");
 
-const phoneRegex = /^0\d{9}$/;
+const { normalizePhone } = require("../../utils/phone");
+
+const phoneSchema = z
+  .string({ error: "Vui lòng nhập số điện thoại" })
+  .transform((value, ctx) => {
+    const phone = normalizePhone(value);
+    if (!phone) ctx.addIssue({ code: "custom", message: "Số điện thoại di động không hợp lệ" });
+    return phone ?? z.NEVER;
+  });
 
 const itemsSchema = z
   .array(
@@ -27,10 +35,7 @@ const createOrderSchema = z.object({
     .trim()
     .min(1, "Vui lòng nhập họ tên người nhận")
     .max(100, "Họ tên không được vượt quá 100 ký tự"),
-  shippingPhone: z
-    .string({ error: "Vui lòng nhập số điện thoại" })
-    .trim()
-    .regex(phoneRegex, "Số điện thoại phải gồm 10 chữ số và bắt đầu bằng 0"),
+  shippingPhone: phoneSchema,
   shippingAddress: z
     .string({ error: "Vui lòng nhập địa chỉ giao hàng" })
     .trim()
@@ -42,8 +47,16 @@ const createOrderSchema = z.object({
     .max(500, "Ghi chú không được vượt quá 500 ký tự")
     .optional()
     .transform((value) => value || undefined),
+  paymentMethod: z.enum(["COD", "BANK_TRANSFER"], { error: "Phương thức thanh toán không hợp lệ" }).optional().default("COD"),
+  // Honeypot (S8-1 AC4): hidden from people, so only bots fill it.
+  website: z.string().max(0, "Dữ liệu không hợp lệ").optional(),
   items: itemsSchema,
   expectedTotal: z.number({ error: "Thiếu tổng tiền đơn hàng" }).min(0, "Tổng tiền không hợp lệ"),
+});
+
+const lookupSchema = z.object({
+  code: z.string({ error: "Vui lòng nhập mã đơn" }).trim().toUpperCase().min(1, "Vui lòng nhập mã đơn").max(30),
+  phone: phoneSchema,
 });
 
 const listOrderSchema = z.object({
@@ -52,6 +65,7 @@ const listOrderSchema = z.object({
 });
 
 const ORDER_STATUSES = ["PENDING", "CONFIRMED", "PREPARING", "SHIPPING", "COMPLETED", "CANCELLED"];
+const PAYMENT_STATUSES = ["UNPAID", "PAID", "REFUNDED"];
 
 const dateFilter = z
   .string()
@@ -69,10 +83,22 @@ const listAdminOrderSchema = z.object({
     .enum(["true", "false"])
     .optional()
     .transform((value) => value === "true"),
+  paymentStatus: z.enum(PAYMENT_STATUSES, { error: "Trạng thái thanh toán không hợp lệ" }).optional(),
 });
 
-const updateStatusSchema = z.object({
-  status: z.enum(ORDER_STATUSES, { error: "Trạng thái không hợp lệ" }),
+// S8-4: an admin cancel always says why.
+const updateStatusSchema = z
+  .object({
+    status: z.enum(ORDER_STATUSES, { error: "Trạng thái không hợp lệ" }),
+    cancelReason: z.string().trim().max(200, "Lý do không được vượt quá 200 ký tự").optional(),
+  })
+  .refine((body) => body.status !== "CANCELLED" || body.cancelReason, {
+    message: "Vui lòng chọn lý do huỷ",
+    path: ["cancelReason"],
+  });
+
+const updatePaymentSchema = z.object({
+  paymentStatus: z.enum(["PAID", "REFUNDED"], { error: "Trạng thái thanh toán không hợp lệ" }),
 });
 
 const saveFlavorsSchema = z.object({
@@ -113,5 +139,7 @@ module.exports = {
   validateListOrder: validate(listOrderSchema, "query", "validatedQuery"),
   validateListAdminOrder: validate(listAdminOrderSchema, "query", "validatedQuery"),
   validateUpdateOrderStatus: validate(updateStatusSchema, "body", "body"),
+  validateUpdatePayment: validate(updatePaymentSchema, "body", "body"),
+  validateLookup: validate(lookupSchema, "body", "body"),
   validateSaveFlavors: validate(saveFlavorsSchema, "body", "body"),
 };

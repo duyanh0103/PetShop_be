@@ -2,7 +2,14 @@ const { Prisma } = require("@prisma/client");
 
 const orderRepository = require("./order.repository");
 const orderNotification = require("./order.notification");
-const { BadRequestError, ConflictError, ForbiddenError, NotFoundError } = require("../../utils/errors");
+const {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  TooManyRequestsError,
+} = require("../../utils/errors");
+const { bankTransferConfig } = require("../../utils/bankTransfer");
 const {
   availableUnits,
   comboSources,
@@ -37,6 +44,21 @@ const ALLOWED_TRANSITIONS = {
   COMPLETED: [],
   CANCELLED: [],
 };
+
+const PAYMENT_STATUS = { UNPAID: "UNPAID", PAID: "PAID", REFUNDED: "REFUNDED" };
+
+const MAX_PENDING_ORDERS = 3;
+const LOOKUP_MAX_FAILS = 10;
+const LOOKUP_WINDOW_MS = 15 * 60 * 1000;
+const EXPIRE_SWEEP_MS = 30 * 1000;
+
+const confirmHours = () => Number(process.env.ORDER_CONFIRM_HOURS ?? 12);
+
+// When an unpaid PENDING order cancels itself (S8-3); null when it never will.
+function autoCancelAt(order) {
+  if (order.status !== ORDER_STATUS.PENDING || order.paymentStatus === PAYMENT_STATUS.PAID) return null;
+  return new Date(new Date(order.createdAt).getTime() + confirmHours() * 3600 * 1000);
+}
 
 // Before shipping, staff may still split combo flavors (S7-3 AC5).
 const SPLITTABLE_STATUSES = [ORDER_STATUS.PENDING, ORDER_STATUS.CONFIRMED, ORDER_STATUS.PREPARING];
@@ -180,7 +202,36 @@ function buildQuote(items, products) {
 }
 
 class OrderService {
+  constructor() {
+    this.lastSweep = 0;
+    // shortcut: in-memory, so it resets on restart and is per instance; move to the DB if Render runs more than one.
+    this.lookupFails = new Map();
+  }
+
+  // Render free sleeps, so there is no cron: overdue orders are cancelled right before
+  // anything reads orders or stock (S8 BA "Tự huỷ 12 giờ"). cancelledAt is the real
+  // deadline, not the sweep time. Throttled; a 30s-late restock is harmless.
+  async expireOverdueOrders(now = new Date()) {
+    if (now.getTime() - this.lastSweep < EXPIRE_SWEEP_MS) return;
+    this.lastSweep = now.getTime();
+
+    const overdue = await orderRepository.findOverdue(new Date(now.getTime() - confirmHours() * 3600 * 1000));
+
+    for (const order of overdue) {
+      try {
+        await this.applyStatusChange(order, ORDER_STATUS.CANCELLED, {
+          cancelReason: "Quá hạn xác nhận",
+          cancelledAt: autoCancelAt({ ...order, paymentStatus: PAYMENT_STATUS.UNPAID }),
+        });
+      } catch (error) {
+        // Confirmed or cancelled by someone a moment ago: nothing to expire.
+        if (!(error instanceof ConflictError)) throw error;
+      }
+    }
+  }
+
   async quote(items) {
+    await this.expireOverdueOrders();
     const merged = mergeItems(items);
     const products = await this.loadSellable(merged.map((item) => item.productId));
 
@@ -205,15 +256,31 @@ class OrderService {
     return [...new Map([...products, ...groupProducts].map((product) => [product.id, product])).values()];
   }
 
-  async create(userId, { items, expectedTotal, ...shipping }) {
+  // userId is null for a guest (S8-1).
+  async create(userId, { items, expectedTotal, website: _honeypot, ...shipping }, { clientIp } = {}) {
     const merged = mergeItems(items);
 
     // Checks run outside the transaction: nothing is locked yet, and the
     // conditional decrement below re-checks stock under the row lock anyway.
-    const user = await orderRepository.findUserById(userId);
+    if (userId) {
+      const user = await orderRepository.findUserById(userId);
 
-    if (!user || !user.isActive) {
-      throw new ForbiddenError("Tài khoản đã bị khoá");
+      if (!user || !user.isActive) {
+        throw new ForbiddenError("Tài khoản đã bị khoá");
+      }
+    }
+
+    if (shipping.paymentMethod === "BANK_TRANSFER" && !bankTransferConfig()) {
+      throw new BadRequestError("Shop chưa nhận chuyển khoản, vui lòng chọn thanh toán khi nhận hàng");
+    }
+
+    await this.expireOverdueOrders();
+
+    // S8-1 AC3. shortcut: count-then-insert, so two orders sent at the same instant can make it 4.
+    if ((await orderRepository.countPending({ shippingPhone: shipping.shippingPhone, clientIp })) >= MAX_PENDING_ORDERS) {
+      throw new TooManyRequestsError(
+        "Bạn đang có 3 đơn chờ xác nhận. Shop sẽ liên hệ sớm, hoặc gọi shop để được hỗ trợ."
+      );
     }
 
     const products = await this.loadSellable(merged.map((item) => item.productId));
@@ -253,7 +320,8 @@ class OrderService {
       const created = await orderRepository.createOrder(
         {
           code,
-          userId,
+          userId: userId ?? null,
+          clientIp: clientIp ?? null,
           ...shipping,
           subtotal: quote.subtotal,
           shippingFee: quote.shippingFee,
@@ -295,6 +363,7 @@ class OrderService {
   }
 
   async listMine(userId, { page, limit }) {
+    await this.expireOverdueOrders();
     const skip = (page - 1) * limit;
 
     const [items, total] = await Promise.all([
@@ -314,6 +383,7 @@ class OrderService {
   }
 
   async getMine(userId, id) {
+    await this.expireOverdueOrders();
     const order = await orderRepository.findOwnedById(id, userId);
 
     if (!order) {
@@ -334,10 +404,52 @@ class OrderService {
       throw new ConflictError("Chỉ huỷ được đơn hàng đang chờ xác nhận");
     }
 
-    return this.toOrderResponse(await this.applyStatusChange(existing, ORDER_STATUS.CANCELLED));
+    return this.toOrderResponse(
+      await this.applyStatusChange(existing, ORDER_STATUS.CANCELLED, { cancelReason: "Khách huỷ" })
+    );
+  }
+
+  // S8-2: a guest finds an order by code + phone. Both must match, and a miss on
+  // either gives the same answer, so codes (sequential) cannot be probed.
+  async lookup({ code, phone }, clientIp, now = Date.now()) {
+    const key = clientIp ?? "unknown";
+    const fails = this.lookupFails.get(key);
+    if (fails && fails.resetAt <= now) this.lookupFails.delete(key);
+
+    if ((this.lookupFails.get(key)?.count ?? 0) >= LOOKUP_MAX_FAILS) {
+      throw new TooManyRequestsError("Bạn tra cứu sai quá nhiều lần, vui lòng thử lại sau 15 phút");
+    }
+
+    await this.expireOverdueOrders();
+    const order = await orderRepository.findByCodeAndPhone(code, phone);
+
+    if (!order) {
+      const entry = this.lookupFails.get(key) ?? { count: 0, resetAt: now + LOOKUP_WINDOW_MS };
+      this.lookupFails.set(key, { ...entry, count: entry.count + 1 });
+      throw new NotFoundError("Không tìm thấy đơn hàng");
+    }
+
+    return order;
+  }
+
+  async lookupPublic(query, clientIp) {
+    return this.toOrderResponse(await this.lookup(query, clientIp));
+  }
+
+  async cancelByLookup(query, clientIp) {
+    const existing = await this.lookup(query, clientIp);
+
+    if (existing.status !== ORDER_STATUS.PENDING) {
+      throw new ConflictError("Chỉ huỷ được đơn hàng đang chờ xác nhận");
+    }
+
+    return this.toOrderResponse(
+      await this.applyStatusChange(existing, ORDER_STATUS.CANCELLED, { cancelReason: "Khách huỷ" })
+    );
   }
 
   async listAdmin({ page, limit, ...filters }) {
+    await this.expireOverdueOrders();
     const skip = (page - 1) * limit;
 
     const [items, total] = await Promise.all([
@@ -357,13 +469,19 @@ class OrderService {
   }
 
   async getAdmin(id) {
+    await this.expireOverdueOrders();
     const order = await orderRepository.findByIdAdmin(id);
 
     if (!order) {
       throw new NotFoundError("Không tìm thấy đơn hàng");
     }
 
-    return this.toAdminOrderResponse(order, await this.loadFlavorOptions(order));
+    const [flavorOptions, phoneOrderCount] = await Promise.all([
+      this.loadFlavorOptions(order),
+      orderRepository.countByPhone(order.shippingPhone),
+    ]);
+
+    return { ...this.toAdminOrderResponse(order, flavorOptions), phoneOrderCount };
   }
 
   // Per mix line: every single pack of its group, so staff can pick flavors (S7-3 AC1).
@@ -458,7 +576,7 @@ class OrderService {
     return this.getAdmin(orderId);
   }
 
-  async updateStatusAdmin(id, status) {
+  async updateStatusAdmin(id, status, cancelReason) {
     const existing = await orderRepository.findByIdAdmin(id);
 
     if (!existing) {
@@ -473,14 +591,74 @@ class OrderService {
       throw new ConflictError("Còn combo chưa chia vị");
     }
 
-    return this.toAdminOrderResponse(await this.applyStatusChange(existing, status));
+    let data = {};
+    if (status === ORDER_STATUS.CANCELLED) data = { cancelReason };
+    // S8-5 AC3: completing a COD order means the money was collected.
+    if (status === ORDER_STATUS.COMPLETED && existing.paymentStatus === PAYMENT_STATUS.UNPAID) {
+      data = { paymentStatus: PAYMENT_STATUS.PAID, paidAt: new Date(), paymentSource: "COD" };
+    }
+
+    return this.toAdminOrderResponse(await this.applyStatusChange(existing, status, data));
+  }
+
+  // S8-5: PAID or REFUNDED, set by staff.
+  async updatePaymentAdmin(id, paymentStatus) {
+    const existing = await orderRepository.findByIdAdmin(id);
+
+    if (!existing) {
+      throw new NotFoundError("Không tìm thấy đơn hàng");
+    }
+
+    const updated =
+      paymentStatus === PAYMENT_STATUS.PAID
+        ? await this.markPaid(existing, "MANUAL")
+        : await this.markRefunded(existing);
+
+    return this.getAdmin(updated.id);
+  }
+
+  // The single way an order becomes paid (S8-7 AC5): a later bank-mail or SePay
+  // reconciliation calls this with its own source. Paying a PENDING order confirms it.
+  async markPaid(order, source) {
+    if (order.status === ORDER_STATUS.CANCELLED || order.paymentStatus !== PAYMENT_STATUS.UNPAID) {
+      throw new ConflictError("Chỉ đánh dấu đã thanh toán cho đơn chưa thanh toán và chưa huỷ");
+    }
+
+    const data = {
+      paymentStatus: PAYMENT_STATUS.PAID,
+      paidAt: new Date(),
+      paymentSource: source,
+      ...(order.status === ORDER_STATUS.PENDING && { status: ORDER_STATUS.CONFIRMED }),
+    };
+
+    if (!(await orderRepository.updatePayment(order.id, order, data))) {
+      throw new ConflictError("Đơn hàng vừa được cập nhật, vui lòng tải lại");
+    }
+
+    return { ...order, ...data };
+  }
+
+  async markRefunded(order) {
+    if (order.status !== ORDER_STATUS.CANCELLED || order.paymentStatus !== PAYMENT_STATUS.PAID) {
+      throw new ConflictError("Chỉ hoàn tiền được đơn đã huỷ và đã thanh toán");
+    }
+
+    const data = { paymentStatus: PAYMENT_STATUS.REFUNDED };
+
+    if (!(await orderRepository.updatePayment(order.id, order, data))) {
+      throw new ConflictError("Đơn hàng vừa được cập nhật, vui lòng tải lại");
+    }
+
+    return { ...order, ...data };
   }
 
   // The single path for changing an order's status, so a cancel restocks
-  // whether the customer or an admin did it.
-  async applyStatusChange(order, status) {
+  // whether the customer, an admin or the 12-hour expiry did it.
+  async applyStatusChange(order, status, data = {}) {
+    if (status === ORDER_STATUS.CANCELLED) data = { cancelledAt: new Date(), ...data };
+
     await orderRepository.transaction(async (tx) => {
-      const changed = await orderRepository.transitionStatus(order.id, order.status, status, tx);
+      const changed = await orderRepository.transitionStatus(order.id, order.status, status, tx, data);
 
       if (!changed) {
         throw new ConflictError("Đơn hàng vừa được cập nhật, vui lòng tải lại");
@@ -503,7 +681,7 @@ class OrderService {
       }
     });
 
-    return { ...order, status, updatedAt: new Date() };
+    return { ...order, ...data, status, updatedAt: new Date() };
   }
 
   toQuoteResponse(quote) {
@@ -534,6 +712,11 @@ class OrderService {
       code: order.code,
       status: order.status,
       paymentMethod: order.paymentMethod,
+      paymentStatus: order.paymentStatus,
+      paidAt: order.paidAt ?? null,
+      cancelReason: order.cancelReason ?? null,
+      cancelledAt: order.cancelledAt ?? null,
+      autoCancelAt: autoCancelAt(order),
       shippingName: order.shippingName,
       shippingPhone: order.shippingPhone,
       shippingAddress: order.shippingAddress,
@@ -579,7 +762,9 @@ class OrderService {
         };
       }),
       needsFlavorSplit: order.items.some(needsFlavorSplit),
-      customer: order.user,
+      paymentSource: order.paymentSource ?? null,
+      // Null for a guest order (S8-6 AC3).
+      customer: order.user ?? null,
       allowedStatuses: ALLOWED_TRANSITIONS[order.status],
     };
   }
