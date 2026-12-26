@@ -40,6 +40,14 @@ services:
         sync: false
       - key: ADMIN_APP_URL # vd: https://cuc-meow-ban-pate.vercel.app (link "Xem đơn" trong email)
         sync: false
+      - key: BANK_BIN # mã ngân hàng VietQR, vd 970436 (Vietcombank); thiếu thì ẩn lựa chọn chuyển khoản
+        sync: false
+      - key: BANK_NAME # vd: Vietcombank
+        sync: false
+      - key: BANK_ACCOUNT_NO
+        sync: false
+      - key: BANK_ACCOUNT_NAME # viết hoa không dấu như trên app ngân hàng
+        sync: false
       - key: SEED_SUPER_ADMIN_USERNAME # chỉ dùng khi chạy `npm run seed:admin`; có thể xoá sau khi seed
         sync: false
       - key: SEED_SUPER_ADMIN_PASSWORD
